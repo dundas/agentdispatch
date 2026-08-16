@@ -91,3 +91,14 @@ test('MechStorage pages collections and fences concurrent message claims', async
   assert.equal(await storage.updateLeasedMessage('message-1', 'recipient', losingToken, { status: 'acked' }), null);
   assert.equal((await storage.updateLeasedMessage('message-1', 'recipient', winningToken, { status: 'acked' })).status, 'acked');
 });
+
+test('MechStorage burns a single-use key exactly once with CAS', async () => {
+  const storage = new MechStorage({ appId: 'test', apiKey: 'test', sdk: fakeSdk() });
+  await storage.createIssuedKey({ key_id: 'key-1', key_hash: 'hash-1', used_at: null });
+  const [first, second] = await Promise.all([
+    storage.burnSingleUseKey('key-1'),
+    storage.burnSingleUseKey('key-1')
+  ]);
+  assert.deepEqual([first, second].sort(), [false, true]);
+  assert.ok((await storage.getIssuedKey('key-1')).used_at);
+});

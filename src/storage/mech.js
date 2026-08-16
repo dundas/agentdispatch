@@ -898,14 +898,12 @@ export class MechStorage {
     // Fallback: linear scan (catches pre-index keys; remove once all keys are re-issued)
     // If this warning fires, re-issue API keys so the hash index gets populated.
     console.warn('[mech] admp_api_key_hashes index miss — falling back to linear scan. Re-issue API keys to rebuild the index.');
-    const { json } = await this.request('/nosql/documents?collection_name=admp_api_keys&limit=1000');
-    const keys = this.extractDocuments(json);
+    const keys = await this.listDocuments('admp_api_keys');
     return keys.find(k => k.key_hash === keyHash) || null;
   }
 
   async listIssuedKeys() {
-    const { json } = await this.request('/nosql/documents?collection_name=admp_api_keys&limit=1000');
-    return this.extractDocuments(json);
+    return this.listDocuments('admp_api_keys');
   }
 
   async revokeIssuedKey(keyId) {
@@ -934,25 +932,13 @@ export class MechStorage {
     return updated;
   }
 
-  /**
-   * Atomically burn a single-use token: sets used_at only if it is currently null.
-   * Returns true if this call burned the token, false if it was already burned.
-   *
-   * NOTE: Mech backend does not support conditional writes natively, so this uses
-   * read-then-conditional-write. The race window is narrower than the old
-   * unconditional write (we reject if used_at is already set after re-read),
-   * but is not fully atomic. For true atomicity, migrate to a backend that
-   * supports conditional updates (e.g. PostgreSQL WHERE used_at IS NULL).
-   */
+  /** Atomically burn a single-use token only if it has not already been used. */
   async burnSingleUseKey(keyId) {
-    const key = await this.getIssuedKey(keyId);
-    if (!key || key.used_at) return false;
-    const updated = { ...key, used_at: Date.now() };
-    await this.request(`/nosql/documents/admp_api_keys/${encodeURIComponent(keyId)}`, {
-      method: 'PUT',
-      body: { data: updated }
+    const burned = await this.transitionDocument('admp_api_keys', keyId, current => {
+      if (current.used_at) return null;
+      return { ...current, used_at: Date.now(), updated_at: Date.now() };
     });
-    return true;
+    return Boolean(burned);
   }
 
   // ============ OUTBOX ============
