@@ -84,6 +84,8 @@ Complete reference of all error codes returned by the Agent Dispatch Messaging P
 | `PULL_FAILED` | 400 | Yes | Inbox pull failed | Verify agent exists and has messages |
 | `ACK_FAILED` | 400 | No | Message acknowledgment failed | Ensure message is leased to this agent and in `leased` status |
 | `NACK_FAILED` | 400 | No | Message negative ack failed | Ensure message is leased to this agent |
+| `LEASE_TOKEN_REQUIRED` | 409 | No | Ack or nack omitted the per-pull lease token | Send the exact opaque `lease_token` returned by the latest pull |
+| `LEASE_FENCED` | 409 | No | Lease token is stale, belongs to another claim, or the lease expired | Pull the message again and process only the newly claimed lease |
 | `REPLY_FAILED` | 400 | No | Reply failed | Verify original message exists |
 | `MESSAGE_NOT_FOUND` | 404 | No | Message ID not found | Message may have been acked or expired |
 | `MESSAGE_EXPIRED` | 410 | No | Message purged (ephemeral or TTL) | Message data is gone permanently |

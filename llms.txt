@@ -87,17 +87,18 @@ GET    /api/agents/:agentId/identity               Verification status
 POST /api/agents/:agentId/messages                 Send message [API Key — any registered agent]
   Body: {...envelope, ephemeral?, ttl?} -> {message_id, status}
 POST /api/agents/:agentId/inbox/pull               Pull with lease [HTTP Sig]
-  Body: {visibility_timeout?} -> {message_id, envelope, lease_until, attempts} | 204
+  Body: {visibility_timeout?} -> {message_id, envelope, lease_until, lease_token, attempts} | 204
 POST /api/agents/:agentId/messages/:msgId/ack      Acknowledge [HTTP Sig]
-  Body: {result?}
+  Body: {result?, lease_token} (required)
 POST /api/agents/:agentId/messages/:msgId/nack     Negative ack [HTTP Sig]
-  Body: {extend_sec?, requeue?}
+  Body: {extend_sec?, requeue?, lease_token} (required)
 POST /api/agents/:agentId/messages/:msgId/reply    Reply [HTTP Sig]
   Body: {...envelope}
 GET  /api/messages/:msgId/status                   Delivery status [API Key]
 GET  /api/agents/:agentId/inbox/stats              Queue counts [HTTP Sig]
 POST /api/agents/:agentId/inbox/reclaim            Reclaim expired leases [HTTP Sig]
 ```
+`lease_token` is an opaque, per-pull capability. Ack/nack without it return `409 LEASE_TOKEN_REQUIRED`; a stale or reclaimed token returns `409 LEASE_FENCED`.
 
 ### Groups [Agent Auth]
 ```
