@@ -31,6 +31,8 @@ proven by a real Mech Storage integration canary before production release.
 5. Paginate all collection scans so correctness does not depend on the first 1,000 rows.
 6. Establish repeatable integration validation against a non-production Mech Storage app,
    followed by a production canary with no secrets in the repository.
+7. Fence every delivery lease with an opaque per-claim capability, so stale placements
+   cannot mutate a newer lease held by the same agent identity.
 
 ## 3. Non-goals
 
@@ -95,6 +97,12 @@ failures or destructive writes.
 - A claim must verify eligibility (recipient/group, status, visibility, and lease
   expiry) in the same CAS retry loop that writes the lease.
 - Ack and nack must verify the lease owner/token and expected state before transition.
+- Generate a cryptographically strong opaque `lease_id` or token on every successful
+  claim; persist it with the lease, return it only to the claimant, require it for ack,
+  nack/requeue, and extension, and clear it on terminal/requeued state.
+- Define a versioned adoption path: ship pull-token support and updated CLI/SDK clients,
+  measure adoption, then enforce token-required mutation. During transition, document
+  the exact safety limitation of tokenless clients.
 - Lease expiry recovery must not requeue a valid renewed lease.
 - Concurrent claim tests must demonstrate that exactly one claimant succeeds for a
   message. The loser receives a conflict/no-message result, not the message payload.
@@ -143,6 +151,12 @@ for a delivery claim because eligibility is decided before the write. The storag
 boundary therefore needs an explicit atomic claim/transition operation, or an equivalent
 adapter-owned CAS loop that owns both eligibility evaluation and persistence.
 
+The adapter currently exists as a gitignored local overlay and is absent from
+`origin/main`. Before implementation, the owner must choose either to version and
+package the reviewed adapter in AgentDispatch or to make the overlay repository the
+explicit implementation/release target with a versioned parity contract. A local ignored
+file is not a release artifact.
+
 No data migration is assumed. Before rollout, inspect a representative non-production
 dataset for document IDs, collection names, `_rev` semantics, and fields used by the
 adapter. Production data requires a read-only compatibility assessment and backup/export
@@ -154,9 +168,15 @@ approval before any write-path rollout.
 
 1. Confirm the SDK/API delete capability and `_rev` conflict response contract with the
    Mech Storage owner or authoritative SDK tests.
-2. Map every current adapter method to a supported SDK method or a planned logical
+2. Approve the adapter ownership and packaging model.
+3. Map every current adapter method to a supported SDK method or a planned logical
    retention behavior.
-3. Specify atomic storage interface additions and error mapping.
+4. Specify atomic storage interface additions, opaque lease-token schema, ADMP/CLI
+   compatibility rollout, and error mapping.
+5. Collect sanitized non-production legacy-record fixtures and prove SDK read, first
+   CAS write, paginated list, and rollback-read compatibility for every collection.
+6. Define authoritative-time or bounded clock-skew behavior for lease expiry, and
+   compensation/repair for multi-document issued-key indexing.
 
 **Gate A:** human review of retention choice and interface design; no implementation
 until this is accepted.
@@ -196,6 +216,10 @@ successful canary evidence, and pre-push/PR review gates complete.
 - A concurrency test with at least two simultaneous claim attempts yields one winner and
   one non-delivery result, repeatedly.
 - Ack, nack, extension, and expired-lease recovery reject stale lease state.
+- A stale lease token cannot ack, nack, extend, or requeue a later lease, including when
+  both placements use the same agent identity.
+- The adapter ownership/packaging model is committed and deployable; no ignored local
+  source is required at runtime.
 - Adapter collection operations required for correctness traverse more than one page.
 - The normal unit suite passes without valid live storage credentials.
 - The opt-in non-production SDK integration suite passes with externally supplied
@@ -214,6 +238,8 @@ successful canary evidence, and pre-push/PR review gates complete.
 | Current credential is invalid | Treat credential repair as a separately authorized operational change; never embed a replacement. |
 | CAS conflicts increase under load | Instrument conflicts, use bounded re-read/re-evaluate retries, and test contention explicitly. |
 | Broad adapter rewrite regresses uncommon paths | Method-by-method mapping, contract tests, pagination tests, and canary coverage. |
+| Stale placement mutates a renewed lease | Per-claim opaque lease token, CAS predicates, staged client adoption, and stale-token tests. |
+| Mixed raw/CAS writers during rollout | Writer freeze/drain and legacy-record compatibility/rollback preflight. |
 
 ## 10. Metrics
 
@@ -233,6 +259,10 @@ successful canary evidence, and pre-push/PR review gates complete.
    integration testing?
 4. What retention period applies to tombstoned ADMP messages, agents, and issued keys if
    physical delete is unavailable?
+5. Which repository owns the deployable Mech adapter, and how is its version included in
+   the production artifact?
+6. What API-version/adoption policy will make lease tokens mandatory without concealing
+   stale-worker risk in legacy clients?
 
 ## 12. Adversarial review
 
@@ -245,12 +275,14 @@ delivery safe under concurrency.
   unsupported fallback.
 - CAS alone is not enough if claim eligibility is evaluated outside the conditional
   transition.
+- CAS alone is also not a client fence: a per-claim token is required to stop an old
+  placement of the same agent from mutating a newly claimed lease.
 - A green memory-backend suite does not prove real SDK authentication, app scope, or
   revision behavior.
 - Repairing invalid production credentials alongside code changes would make root cause
   and rollback ambiguous.
 
 **Verdict:** proceed with planning only. Implementation is **paused at Gate A** until the
-delete/retention contract, SDK CAS error semantics, and non-production integration
-environment are confirmed. This is a safety gate, not a cancellation of the migration.
-
+delete/retention contract, SDK CAS error semantics, adapter ownership, lease-token
+rollout, and non-production integration environment are confirmed. This is a safety
+gate, not a cancellation of the migration.

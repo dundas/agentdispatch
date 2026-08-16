@@ -32,8 +32,8 @@
 
 ## Task Ordering and Dependencies
 
-`1.0` blocks all code changes because delete/retention and CAS error semantics define
-the storage interface. `2.0` blocks implementation because the adapter currently exists
+`1.0` blocks all code changes because delete/retention, lease fencing, adapter ownership,
+and CAS error semantics define the storage interface. `2.0` blocks implementation because the adapter currently exists
 only as an ignored local file and must be deliberately reviewed into the feature branch.
 `3.0` establishes the SDK adapter primitives used by `4.0` inbox transitions and `5.0`
 retention. `6.0` validates those layers, then `7.0` performs the separately authorized
@@ -53,11 +53,23 @@ non-production/production rollout.
   - [ ] 1.4 Provision or identify a non-production app/namespace and secret-management
     path. Record variable names and access procedure only; never record credentials.
   - [ ] 1.5 Write the signed decision and SDK behavior evidence in the PRD/runbook.
-  - [ ] 1.6 Human approval gate: accept the retention choice and CAS interface before
+  - [ ] 1.6 Decide and document the deployable adapter owner: version/package it in
+    AgentDispatch, or name the overlay repository and its parity/release contract.
+  - [ ] 1.7 Define the opaque per-claim `lease_id`/token record schema, generation,
+    storage, clearing, CAS predicates, error response, and client-facing API fields.
+  - [ ] 1.8 Approve a staged API/CLI rollout for mandatory lease tokens. Define legacy
+    tokenless behavior, adoption metrics, enforcement date, and compatibility tests.
+  - [ ] 1.9 Collect sanitized non-production legacy-record fixtures for every collection;
+    prove SDK read, first CAS mutation, pagination, and rollback-read compatibility.
+  - [ ] 1.10 Decide storage/server time or a bounded clock-skew policy for expiry, and
+    specify issued-key primary/index compensation, repair, and idempotency semantics.
+  - [ ] 1.11 Human approval gate: accept retention, adapter ownership, lease-token
+    rollout, CAS, legacy-data, and time/index decisions before
     proceeding to Task 2.0.
 
 - [ ] 2.0 Establish a clean, reviewable Mech adapter baseline
-  - [ ] 2.1 Create `feat/mech-storage-sdk-cas` from current `origin/main` in a separate
+  - [ ] 2.1 Create `feat/mech-storage-sdk-cas` in the approved adapter-owner repository
+    from current `origin/main` (or the approved overlay baseline) in a separate
     worktree; do not work in the shared dirty checkout.
   - [ ] 2.2 Compare the ignored local `src/storage/mech.js` with `src/storage/memory.js`
     and enumerate every required storage-interface method and collection.
@@ -91,18 +103,23 @@ non-production/production rollout.
   - [ ] 4.1 Add explicit storage operations for conditional message claim, conditional
     ack, conditional nack/requeue, conditional lease extension, and lease-expiry
     recovery. Do not expose a generic stale patch as the sole concurrency defense.
-  - [ ] 4.2 Move recipient/status/TTL/lease eligibility evaluation inside the CAS retry
+  - [ ] 4.2 Generate a fresh opaque lease token during claim; return it in pull, require
+    it for ack/nack/extension, and make token/state/revision part of every CAS predicate.
+  - [ ] 4.3 Version the inbox API and CLI/SDK client contract for token rollout. Test the
+    documented legacy mode, token-capable mode, adoption telemetry, and enforcement mode.
+  - [ ] 4.4 Move recipient/status/TTL/lease eligibility evaluation inside the CAS retry
     loop used by claim and transition operations.
-  - [ ] 4.3 Update `InboxService.pull` to use atomic claim semantics for normal and
+  - [ ] 4.5 Update `InboxService.pull` to use atomic claim semantics for normal and
     auto-ack paths while preserving FIFO intent, `retain_until_acked`, and ephemeral
     behavior.
-  - [ ] 4.4 Update ack, nack, purge, and expiry flows to reject stale state, wrong
+  - [ ] 4.6 Update ack, nack, purge, and expiry flows to reject stale state, wrong
     recipient, and expired/renewed lease transitions consistently.
-  - [ ] 4.5 Make single-use issued-key consumption conflict-safe so concurrent redemption
+  - [ ] 4.7 Make single-use issued-key consumption conflict-safe so concurrent redemption
     cannot succeed twice.
-  - [ ] 4.6 Map storage conflict/no-message outcomes in routes to stable, documented ADMP
+  - [ ] 4.8 Map storage conflict/no-message outcomes in routes to stable, documented ADMP
     API responses without leaking internal revision values.
-  - [ ] 4.7 Add concurrency tests for two pullers, renew-versus-expiry, ack-versus-nack,
+  - [ ] 4.9 Add concurrency tests for two pullers, old-token-after-reclaim,
+    renew-versus-expiry under clock skew, ack-versus-nack,
     auto-ack races, and two single-use-key consumers. Repeat contested tests enough to
     detect timing-sensitive duplicate claims.
 
@@ -126,12 +143,21 @@ non-production/production rollout.
     or unique namespace, externally injected credentials, and approved cleanup.
   - [ ] 6.3 Implement a redacted canary that registers disposable agents, sends a signed
     message, runs concurrent pull, verifies one winner, acks, and checks final state.
-  - [ ] 6.4 Add configuration guidance to `.env.example`; document integration test,
+  - [ ] 6.4 Standardize a validated canonical storage configuration schema, with tested
+    legacy aliases only where deliberately retained; update `.env.example`, scripts,
+    diagnostics, and docs together.
+  - [ ] 6.5 Add configuration guidance to `.env.example`; document integration test,
     canary, metrics, alerts, rollback, and retention in `README.md`/`RUNBOOK.md`.
-  - [ ] 6.5 Run the relevant Bun test suite, SDK contract suite, concurrency suite, and
+  - [ ] 6.6 Run the relevant Bun test suite, SDK contract suite, concurrency suite, and
     opt-in integration suite. Record commands and sanitized outcomes.
 
 - [ ] 7.0 Review, release, and verify
+  - [ ] 7.0a Ship the independently tracked CLI `nack --extend` compatibility correction
+    (`extend_sec`) with a request-shape regression test and published-artifact validation
+    before relying on extension canary coverage.
+  - [ ] 7.0b Before cutover, inventory representative production records read-only, block
+    mixed raw/CAS writers with a rollout flag or write freeze, drain/expire active leases,
+    and prove rollback can read records containing lease-token fields.
   - [ ] 7.1 Run adversarial review on the implemented change, specifically challenging
     CAS atomicity, field-loss protection, retry behavior, data retention, and test
     isolation.
@@ -170,5 +196,5 @@ adapter and repair production credentials simultaneously.
    rollback-tested canary before declaring success.
 
 **Verdict:** approved as an implementation checklist. Begin at Task 1.1 to gather the
-required evidence; do not begin Task 2.0 or any adapter rewrite until Gate 1.6 has
+required evidence; do not begin Task 2.0 or any adapter rewrite until Gate 1.11 has
 explicit human approval.
