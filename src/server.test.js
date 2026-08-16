@@ -488,6 +488,11 @@ test('stale or missing lease tokens cannot mutate a reclaimed message', async ()
   assert.equal(missingToken.body.error, 'LEASE_TOKEN_REQUIRED');
 
   await storage.updateMessage(messageId, { lease_until: Date.now() - 1 });
+  const expiredAck = await request(app)
+    .post(`/api/agents/${encodeURIComponent(recipient.agent_id)}/messages/${messageId}/ack`)
+    .send({ lease_token: firstPull.body.lease_token });
+  assert.equal(expiredAck.status, 409);
+  assert.equal(expiredAck.body.error, 'LEASE_FENCED');
   await storage.expireLeases();
   const secondPull = await request(app).post(pullPath).send({ visibility_timeout: 60 });
   assert.equal(secondPull.status, 200);
