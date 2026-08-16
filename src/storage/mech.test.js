@@ -61,6 +61,8 @@ test('MechStorage merges full records through CAS and tombstones instead of dele
   assert.equal(await storage.deleteAgent('agent-1'), true);
   assert.equal(await storage.getAgent('agent-1'), null);
   assert.deepEqual(await storage.listAgents(), []);
+  await storage.createAgent({ agent_id: 'agent-1', did: 'did:key:two' });
+  assert.equal((await storage.getAgent('agent-1')).did, 'did:key:two');
 });
 
 test('MechStorage pages collections and fences concurrent message claims', async () => {
@@ -101,4 +103,17 @@ test('MechStorage burns a single-use key exactly once with CAS', async () => {
   ]);
   assert.deepEqual([first, second].sort(), [false, true]);
   assert.ok((await storage.getIssuedKey('key-1')).used_at);
+});
+
+test('MechStorage conditionally creates domain config and retains concurrent group members', async () => {
+  const storage = new MechStorage({ appId: 'test', apiKey: 'test', sdk: fakeSdk() });
+  await storage.setDomainConfig('agent-1', { domain: 'example.test' });
+  assert.equal((await storage.getDomainConfig('agent-1')).domain, 'example.test');
+
+  await storage.createGroup({ id: 'group-1', name: 'Test', members: [] });
+  await Promise.all([
+    storage.addGroupMember('group-1', { agent_id: 'agent-a', role: 'member' }),
+    storage.addGroupMember('group-1', { agent_id: 'agent-b', role: 'member' })
+  ]);
+  assert.deepEqual((await storage.getGroup('group-1')).members.map(member => member.agent_id).sort(), ['agent-a', 'agent-b']);
 });

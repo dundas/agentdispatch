@@ -33,12 +33,23 @@ export class MechStorage {
       document_key: documentKey,
       data
     });
-    if (!result.ok) {
-      const error = new Error(`Mech document already exists: ${collection}/${documentKey}`);
-      error.code = result.code;
-      throw error;
+    if (result.ok) return result.document.data;
+
+    // Physical delete is not available in the SDK contract. Reuse a logical
+    // tombstone only when its current revision can be conditionally revived.
+    const existing = await this.nosql.cas.getDocument(collection, documentKey);
+    if (existing.ok && existing.document.data?._deleted) {
+      const revived = await this.nosql.cas.updateDocument(collection, documentKey, {
+        _rev: existing.document._rev,
+        data,
+        metadata: existing.document.metadata
+      });
+      if (revived.ok) return revived.document.data;
     }
-    return result.document.data;
+
+    const error = new Error(`Mech document already exists: ${collection}/${documentKey}`);
+    error.code = result.code;
+    throw error;
   }
 
   async getDocument(collection, documentKey) {
@@ -86,6 +97,7 @@ export class MechStorage {
     // All updates are complete-record CAS writes. A conflict is retried from the
     // returned current revision so unrelated concurrent fields are preserved.
     let current = await this.getDocument(collection, documentKey);
+    if (!current) return null;
     for (let attempt = 0; current && attempt < 3; attempt++) {
       const data = { ...current.data, ...updates };
       const result = await this.nosql.cas.updateDocument(collection, documentKey, {
@@ -681,37 +693,29 @@ export class MechStorage {
   // ============ GROUP MEMBERS ============
 
   async addGroupMember(groupId, member) {
-    const group = await this.getGroup(groupId);
-    if (!group) {
-      throw new Error(`Group ${groupId} not found`);
-    }
-
-    const members = group.members || [];
-
-    // Check if already a member
-    if (members.some(m => m.agent_id === member.agent_id)) {
-      throw new Error(`Agent ${member.agent_id} is already a member`);
-    }
-
     const newMember = {
       ...member,
       joined_at: Date.now()
     };
-
-    members.push(newMember);
-
-    return this.updateGroup(groupId, { members });
+    const updated = await this.transitionDocument('admp_groups', groupId, group => {
+      const members = group.members || [];
+      if (members.some(existing => existing.agent_id === member.agent_id)) {
+        throw new Error(`Agent ${member.agent_id} is already a member`);
+      }
+      return { ...group, members: [...members, newMember], updated_at: Date.now() };
+    });
+    if (!updated) throw new Error(`Group ${groupId} not found`);
+    return updated;
   }
 
   async removeGroupMember(groupId, agentId) {
-    const group = await this.getGroup(groupId);
-    if (!group) {
-      throw new Error(`Group ${groupId} not found`);
-    }
-
-    const members = (group.members || []).filter(m => m.agent_id !== agentId);
-
-    return this.updateGroup(groupId, { members });
+    const updated = await this.transitionDocument('admp_groups', groupId, group => ({
+      ...group,
+      members: (group.members || []).filter(member => member.agent_id !== agentId),
+      updated_at: Date.now()
+    }));
+    if (!updated) throw new Error(`Group ${groupId} not found`);
+    return updated;
   }
 
   async getGroupMembers(groupId) {
