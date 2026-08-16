@@ -111,9 +111,7 @@ test('MechStorage conditionally creates domain config and retains concurrent gro
   assert.equal((await storage.getDomainConfig('agent-1')).domain, 'example.test');
 
   await storage.createGroup({ id: 'group-1', name: 'Test', members: [] });
-  await Promise.all([
-    storage.addGroupMember('group-1', { agent_id: 'agent-a', role: 'member' }),
-    storage.addGroupMember('group-1', { agent_id: 'agent-b', role: 'member' })
-  ]);
-  assert.deepEqual((await storage.getGroup('group-1')).members.map(member => member.agent_id).sort(), ['agent-a', 'agent-b']);
+  const memberIds = ['agent-a', 'agent-b', 'agent-c', 'agent-d', 'agent-e', 'agent-f'];
+  await Promise.all(memberIds.map(agent_id => storage.addGroupMember('group-1', { agent_id, role: 'member' })));
+  assert.deepEqual((await storage.getGroup('group-1')).members.map(member => member.agent_id).sort(), memberIds);
 });

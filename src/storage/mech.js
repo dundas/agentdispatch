@@ -136,6 +136,9 @@ export class MechStorage {
       current = result.current && !result.current.data._deleted
         ? result.current
         : await this.getDocument(collection, documentKey);
+      if (current && attempt + 1 < maxAttempts) {
+        await new Promise(resolve => setTimeout(resolve, Math.min(2 ** attempt, 25)));
+      }
     }
     return null;
   }
@@ -703,8 +706,13 @@ export class MechStorage {
         throw new Error(`Agent ${member.agent_id} is already a member`);
       }
       return { ...group, members: [...members, newMember], updated_at: Date.now() };
-    });
-    if (!updated) throw new Error(`Group ${groupId} not found`);
+    }, 10);
+    if (!updated) {
+      if (await this.getGroup(groupId)) {
+        throw new Error(`Concurrent update conflicted repeatedly for group ${groupId}`);
+      }
+      throw new Error(`Group ${groupId} not found`);
+    }
     return updated;
   }
 
