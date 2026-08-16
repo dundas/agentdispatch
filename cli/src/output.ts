@@ -61,7 +61,7 @@ export function printMessage(envelope: Record<string, unknown>): void {
     return;
   }
   console.log('');
-  console.log(bold('Message') + ' ' + dim(String(envelope.id ?? '')));
+  console.log(bold('Message') + ' ' + dim(String(envelope.message_id ?? envelope.id ?? '')));
   console.log(dim('─'.repeat(60)));
   console.log(`  ${cyan('from')}:    ${envelope.from ?? ''}`);
   console.log(`  ${cyan('to')}:      ${envelope.to ?? ''}`);
@@ -73,11 +73,14 @@ export function printMessage(envelope: Record<string, unknown>): void {
   if (envelope.lease_until) {
     console.log(`  ${cyan('lease')}:   ${envelope.lease_until}`);
   }
+  if (envelope.lease_token) {
+    console.log(`  ${cyan('lease token')}: ${envelope.lease_token}`);
+  }
   if (envelope.attempts !== undefined) {
     console.log(`  ${cyan('attempts')}: ${envelope.attempts}`);
   }
   console.log('');
   console.log(bold('Body:'));
-  console.log(JSON.stringify(envelope.body, null, 2));
+  console.log(JSON.stringify(envelope.envelope?.body ?? envelope.body, null, 2));
   console.log('');
 }

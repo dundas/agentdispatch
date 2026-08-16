@@ -81,7 +81,9 @@ function withAgentHeader(req, agentId) {
 
 const MECH_CONFIGURED =
   !!createMechStorage &&
+  process.env.RUN_MECH_STORAGE_INTEGRATION === '1' &&
   process.env.STORAGE_BACKEND === 'mech' &&
+  !!(process.env.MECH_BASE_URL || process.env.MECH_STORAGE_BASE_URL) &&
   !!process.env.MECH_APP_ID &&
   !!process.env.MECH_API_KEY;
 
@@ -320,7 +322,8 @@ test('send → pull → ack → status flow', async () => {
   const ackRes = await request(app)
     .post(`/api/agents/${encodeURIComponent(recipient.agent_id)}/messages/${messageId}/ack`)
     .send({
-      result: { status: 'success', note: 'ack from test' }
+      result: { status: 'success', note: 'ack from test' },
+      lease_token: pullRes.body.lease_token
     });
 
   assert.equal(ackRes.status, 200);
@@ -356,7 +359,7 @@ test('nack requeues message back to inbox', async () => {
 
   const nackRes = await request(app)
     .post(`/api/agents/${encodeURIComponent(recipient.agent_id)}/messages/${messageId}/nack`)
-    .send({ requeue: true });
+    .send({ requeue: true, lease_token: firstPull.body.lease_token });
 
   assert.equal(nackRes.status, 200);
   assert.equal(nackRes.body.ok, true);
@@ -395,7 +398,7 @@ test('nack can extend lease without requeue', async () => {
 
   const nackRes = await request(app)
     .post(`/api/agents/${encodeURIComponent(recipient.agent_id)}/messages/${messageId}/nack`)
-    .send({ extend_sec: 30 });
+    .send({ extend_sec: 30, lease_token: pullRes.body.lease_token });
 
   assert.equal(nackRes.status, 200);
   assert.equal(nackRes.body.ok, true);
@@ -441,6 +444,65 @@ test('reclaiming expired leases requeues messages', async () => {
   assert.equal(secondPull.status, 200);
   assert.equal(secondPull.body.message_id, messageId);
   assert.ok(secondPull.body.envelope);
+});
+
+test('concurrent pulls conditionally claim a message only once', async () => {
+  const sender = await registerAgent('sender-conditional-claim');
+  const recipient = await registerAgent('recipient-conditional-claim');
+  const sendRes = await sendSignedMessage(sender, recipient.agent_id, {
+    subject: 'conditional-claim',
+    body: { test: 'conditional-claim' }
+  });
+  assert.equal(sendRes.status, 201);
+
+  const pullPath = `/api/agents/${encodeURIComponent(recipient.agent_id)}/inbox/pull`;
+  const [first, second] = await Promise.all([
+    request(app).post(pullPath).send({ visibility_timeout: 60 }),
+    request(app).post(pullPath).send({ visibility_timeout: 60 })
+  ]);
+
+  const claimed = [first, second].filter(response => response.status === 200);
+  const empty = [first, second].filter(response => response.status === 204);
+  assert.equal(claimed.length, 1);
+  assert.equal(empty.length, 1);
+  assert.ok(claimed[0].body.lease_token);
+});
+
+test('stale or missing lease tokens cannot mutate a reclaimed message', async () => {
+  const sender = await registerAgent('sender-lease-fencing');
+  const recipient = await registerAgent('recipient-lease-fencing');
+  const sendRes = await sendSignedMessage(sender, recipient.agent_id, {
+    subject: 'lease-fencing',
+    body: { test: 'lease-fencing' }
+  });
+  assert.equal(sendRes.status, 201);
+  const messageId = sendRes.body.message_id;
+  const pullPath = `/api/agents/${encodeURIComponent(recipient.agent_id)}/inbox/pull`;
+  const firstPull = await request(app).post(pullPath).send({ visibility_timeout: 60 });
+  assert.equal(firstPull.status, 200);
+
+  const missingToken = await request(app)
+    .post(`/api/agents/${encodeURIComponent(recipient.agent_id)}/messages/${messageId}/ack`)
+    .send({});
+  assert.equal(missingToken.status, 409);
+  assert.equal(missingToken.body.error, 'LEASE_TOKEN_REQUIRED');
+
+  await storage.updateMessage(messageId, { lease_until: Date.now() - 1 });
+  await storage.expireLeases();
+  const secondPull = await request(app).post(pullPath).send({ visibility_timeout: 60 });
+  assert.equal(secondPull.status, 200);
+  assert.notEqual(secondPull.body.lease_token, firstPull.body.lease_token);
+
+  const staleAck = await request(app)
+    .post(`/api/agents/${encodeURIComponent(recipient.agent_id)}/messages/${messageId}/ack`)
+    .send({ lease_token: firstPull.body.lease_token });
+  assert.equal(staleAck.status, 409);
+  assert.equal(staleAck.body.error, 'LEASE_FENCED');
+
+  const currentAck = await request(app)
+    .post(`/api/agents/${encodeURIComponent(recipient.agent_id)}/messages/${messageId}/ack`)
+    .send({ lease_token: secondPull.body.lease_token });
+  assert.equal(currentAck.status, 200);
 });
 
 test('rejects messages with invalid signature', async () => {
@@ -983,7 +1045,7 @@ test('ephemeral message: body purged on ack, metadata preserved', async () => {
   // Ack the message
   const ackRes = await request(app)
     .post(`/api/agents/${encodeURIComponent(recipient.agent_id)}/messages/${messageId}/ack`)
-    .send({ result: { status: 'processed' } });
+    .send({ result: { status: 'processed' }, lease_token: pullRes.body.lease_token });
 
   assert.equal(ackRes.status, 200);
 
@@ -1122,7 +1184,7 @@ test('non-ephemeral messages behave as before (backward compat)', async () => {
 
   const ackRes = await request(app)
     .post(`/api/agents/${encodeURIComponent(recipient.agent_id)}/messages/${messageId}/ack`)
-    .send({ result: { status: 'done' } });
+    .send({ result: { status: 'done' }, lease_token: pullRes.body.lease_token });
 
   assert.equal(ackRes.status, 200);
 
@@ -1168,7 +1230,7 @@ test('auto_ack_on_pull: message is immediately acked on pull, auto_acked returne
   const ackRes = await request(app)
     .post(`/api/agents/${encodeURIComponent(recipient.agent_id)}/messages/${messageId}/ack`)
     .send({});
-  assert.equal(ackRes.status, 400); // already acked, not leased
+  assert.equal(ackRes.status, 409); // no current lease capability exists
 
   // Status confirms acked
   const statusRes = await request(app).get(`/api/messages/${messageId}/status`);
@@ -1208,7 +1270,7 @@ test('retain_until_acked overrides auto_ack_on_pull — explicit ack required', 
   // Explicit ack should succeed
   const ackRes = await request(app)
     .post(`/api/agents/${encodeURIComponent(recipient.agent_id)}/messages/${messageId}/ack`)
-    .send({});
+    .send({ lease_token: pullRes.body.lease_token });
   assert.equal(ackRes.status, 200);
   assert.equal(ackRes.body.ok, true);
 });
@@ -1244,7 +1306,7 @@ test('work_order type always sets retain_until_acked server-side', async () => {
   // Explicit ack required
   const ackRes = await request(app)
     .post(`/api/agents/${encodeURIComponent(recipient.agent_id)}/messages/${messageId}/ack`)
-    .send({});
+    .send({ lease_token: pullRes.body.lease_token });
   assert.equal(ackRes.status, 200);
 });
 
@@ -1277,7 +1339,7 @@ test('fix_request type always sets retain_until_acked server-side', async () => 
 
   const ackRes = await request(app)
     .post(`/api/agents/${encodeURIComponent(recipient.agent_id)}/messages/${messageId}/ack`)
-    .send({});
+    .send({ lease_token: pullRes.body.lease_token });
   assert.equal(ackRes.status, 200);
 });
 
