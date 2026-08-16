@@ -94,6 +94,7 @@ router.post('/:agentId/inbox/pull', authenticateHttpSignature, async (req, res) 
       // auto_acked messages are already acked in storage; lease_until is not meaningful.
       lease_until: message.auto_acked ? null : message.lease_until,
       attempts: message.attempts,
+      ...(message.auto_acked ? {} : { lease_token: message.lease_token }),
       ...(message.auto_acked && { auto_acked: true })
     });
   } catch (error) {
@@ -110,9 +111,9 @@ router.post('/:agentId/inbox/pull', authenticateHttpSignature, async (req, res) 
  */
 router.post('/:agentId/messages/:messageId/ack', authenticateHttpSignature, async (req, res) => {
   try {
-    const { result } = req.body;
+    const { result, lease_token } = req.body;
 
-    await inboxService.ack(req.params.agentId, req.params.messageId, result);
+    await inboxService.ack(req.params.agentId, req.params.messageId, result, lease_token);
 
     res.json({ ok: true });
   } catch (error) {
@@ -123,8 +124,8 @@ router.post('/:agentId/messages/:messageId/ack', authenticateHttpSignature, asyn
       });
     }
 
-    res.status(400).json({
-      error: 'ACK_FAILED',
+    res.status(error.statusCode || 400).json({
+      error: error.code || 'ACK_FAILED',
       message: error.message
     });
   }
@@ -136,11 +137,12 @@ router.post('/:agentId/messages/:messageId/ack', authenticateHttpSignature, asyn
  */
 router.post('/:agentId/messages/:messageId/nack', authenticateHttpSignature, async (req, res) => {
   try {
-    const { extend_sec, requeue } = req.body;
+    const { extend_sec, requeue, lease_token } = req.body;
 
     const message = await inboxService.nack(req.params.agentId, req.params.messageId, {
       extend_sec,
-      requeue
+      requeue,
+      lease_token
     });
 
     res.json({
@@ -156,8 +158,8 @@ router.post('/:agentId/messages/:messageId/nack', authenticateHttpSignature, asy
       });
     }
 
-    res.status(400).json({
-      error: 'NACK_FAILED',
+    res.status(error.statusCode || 400).json({
+      error: error.code || 'NACK_FAILED',
       message: error.message
     });
   }

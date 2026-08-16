@@ -4,6 +4,7 @@
  */
 
 import { v4 as uuid } from 'uuid';
+import { randomUUID } from 'node:crypto';
 import { storage } from '../storage/index.js';
 import { verifySignature, fromBase64, validateTimestamp, parseTTL } from '../utils/crypto.js';
 import { agentService } from './agent.service.js';
@@ -242,43 +243,34 @@ export class InboxService {
       autoAck = agent?.auto_ack_on_pull ?? false;
     }
 
-    // Get available messages
-    const now = Date.now();
-    let messages = await storage.getInbox(agentId, 'queued');
+    // Claiming must happen in storage, not after a read in this process: multiple
+    // hub instances may pull concurrently. The token is an opaque, per-claim
+    // capability that fences stale placements after a lease is reclaimed.
+    const leaseToken = randomUUID();
+    const leaseUntil = Date.now() + (visibility_timeout * 1000);
+    const message = await storage.claimNextMessage(agentId, {
+      lease_until: leaseUntil,
+      lease_token: leaseToken
+    });
 
-    // Filter out messages past their ephemeral TTL (security: don't serve expired secrets)
-    messages = messages.filter(m => !m.expires_at || m.expires_at > now);
-
-    if (messages.length === 0) {
-      return null;
-    }
-
-    // Get oldest message (FIFO)
-    const message = messages.sort((a, b) => a.created_at - b.created_at)[0];
+    if (!message) return null;
 
     // auto_ack_on_pull: skip the lease and immediately ack. This avoids the state
     // inconsistency of returning a 'leased' snapshot while storage holds 'acked'.
     // If the ack write throws, it propagates — the message stays queued for retry.
     // retain_until_acked overrides auto_ack_on_pull regardless of agent preference.
     if (autoAck && !message.retain_until_acked) {
-      const acked = await storage.updateMessage(message.id, {
+      const acked = await storage.updateLeasedMessage(message.id, agentId, leaseToken, {
         status: 'acked',
         acked_at: Date.now(),
-        attempts: message.attempts + 1
+        lease_until: null,
+        lease_token: null
       });
+      if (!acked) throw this.leaseFencedError();
       return { ...acked, auto_acked: true };
     }
 
-    // Standard lease path
-    const leaseUntil = Date.now() + (visibility_timeout * 1000);
-
-    const leased = await storage.updateMessage(message.id, {
-      status: 'leased',
-      lease_until: leaseUntil,
-      attempts: message.attempts + 1
-    });
-
-    return leased;
+    return message;
   }
 
   /**
@@ -288,7 +280,7 @@ export class InboxService {
    * @param {Object} result - Processing result
    * @returns {boolean}
    */
-  async ack(agentId, messageId, result = {}) {
+  async ack(agentId, messageId, result = {}, leaseToken) {
     const message = await storage.getMessage(messageId);
 
     if (!message) {
@@ -298,30 +290,33 @@ export class InboxService {
     if (message.to_agent_id !== agentId) {
       throw new Error('Message does not belong to this agent');
     }
-
-    if (message.status !== 'leased') {
-      throw new Error(`Message must be leased before ack (current status: ${message.status})`);
-    }
+    const currentLeaseToken = this.resolveLeaseToken(message, leaseToken);
 
     // If ephemeral, ack and purge body in a single update (no extra fetch)
     if (message.ephemeral) {
       const purgedEnvelope = { ...message.envelope };
       delete purgedEnvelope.body;
 
-      await storage.updateMessage(messageId, {
+      const updated = await storage.updateLeasedMessage(messageId, agentId, currentLeaseToken, {
         status: 'purged',
         result,
         acked_at: Date.now(),
         envelope: purgedEnvelope,
         purged_at: Date.now(),
-        purge_reason: 'acked'
+        purge_reason: 'acked',
+        lease_until: null,
+        lease_token: null
       });
+      if (!updated) throw this.leaseFencedError();
     } else {
-      await storage.updateMessage(messageId, {
+      const updated = await storage.updateLeasedMessage(messageId, agentId, currentLeaseToken, {
         status: 'acked',
         result,
-        acked_at: Date.now()
+        acked_at: Date.now(),
+        lease_until: null,
+        lease_token: null
       });
+      if (!updated) throw this.leaseFencedError();
     }
 
     return true;
@@ -347,22 +342,54 @@ export class InboxService {
       throw new Error('Message does not belong to this agent');
     }
 
+    if (message.status !== 'leased') {
+      throw this.leaseFencedError();
+    }
+    const currentLeaseToken = this.resolveLeaseToken(message, options.lease_token);
+
     // Extend lease
     if (options.extend_sec) {
       const base = message.lease_until && message.lease_until > Date.now()
         ? message.lease_until
         : Date.now();
       const newLeaseUntil = base + (options.extend_sec * 1000);
-      return await storage.updateMessage(messageId, {
+      const updated = await storage.updateLeasedMessage(messageId, agentId, currentLeaseToken, {
         lease_until: newLeaseUntil
       });
+      if (!updated) throw this.leaseFencedError();
+      return updated;
     }
 
     // Requeue
-    return await storage.updateMessage(messageId, {
+    const updated = await storage.updateLeasedMessage(messageId, agentId, currentLeaseToken, {
       status: 'queued',
-      lease_until: null
+      lease_until: null,
+      lease_token: null
     });
+    if (!updated) throw this.leaseFencedError();
+    return updated;
+  }
+
+  resolveLeaseToken(message, leaseToken) {
+    if (typeof leaseToken === 'string' && leaseToken.length > 0 && leaseToken.length <= 255) {
+      return leaseToken;
+    }
+    if (process.env.LEASE_TOKEN_MODE === 'compat' && message?.lease_token) {
+      return message.lease_token;
+    }
+    {
+      const error = new Error('lease_token is required to mutate a leased message');
+      error.code = 'LEASE_TOKEN_REQUIRED';
+      error.statusCode = 409;
+      throw error;
+    }
+  }
+
+  leaseFencedError() {
+    const error = new Error('Lease is no longer current');
+    error.code = 'LEASE_FENCED';
+    error.statusCode = 409;
+    return error;
   }
 
   /**

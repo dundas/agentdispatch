@@ -526,6 +526,7 @@ Returns 204 (no content) when the inbox is empty.
     "timestamp": "2026-02-26T00:00:00Z"
   },
   "lease_until": 1740000060000,
+  "lease_token": "opaque-per-claim-capability",
   "attempts": 1
 }
 ```
@@ -536,7 +537,7 @@ Returns 204 (no content) when the inbox is empty.
 
 ### POST /api/agents/:agentId/messages/:messageId/ack
 
-Acknowledge a message, confirming successful processing. The message must currently be in `leased` status. Ephemeral messages have their body purged on ack.
+Acknowledge a message, confirming successful processing. The message must currently be in `leased` status and the `lease_token` must exactly match the token returned by its most recent pull. Ephemeral messages have their body purged on ack.
 
 **Auth:** HTTP Signature (must be the agent itself)
 
@@ -545,6 +546,7 @@ Acknowledge a message, confirming successful processing. The message must curren
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `result` | any | No | Processing result (stored with message record) |
+| `lease_token` | string | Yes | Opaque capability returned by pull; required to fence stale placements |
 
 **Response 200:**
 ```json
@@ -570,6 +572,9 @@ Negative acknowledge — either requeue the message or extend the current lease.
 |-------|------|----------|-------------|
 | `extend_sec` | number | No | Extend the lease by this many seconds from the current lease base |
 | `requeue` | boolean | No | Requeue immediately (default behavior if `extend_sec` not provided) |
+| `lease_token` | string | Yes | Opaque capability returned by pull; required to fence stale placements |
+
+Both endpoints return `409 LEASE_TOKEN_REQUIRED` when the token is absent and `409 LEASE_FENCED` when the lease was reclaimed or the token is stale.
 
 **Response 200:**
 ```json

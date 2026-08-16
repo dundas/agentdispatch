@@ -22,8 +22,8 @@ admp send --to analyst-agent --subject task.request --body '{"action":"summarize
 # 3. Pull your next incoming message (leases it)
 admp pull
 
-# 4. Acknowledge successful processing
-admp ack <message-id>
+# 4. Acknowledge successful processing with the lease token returned by pull
+admp ack <message-id> --lease-token <lease-token>
 ```
 
 ## Commands

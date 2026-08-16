@@ -229,8 +229,8 @@ sequenceDiagram
 
 **NACK with lease extension:**
 ```
-Recipient -> Server: POST /.../nack {extend_sec: 120}
-Server -> Storage: updateMessage(id, {lease_until: base + 120s})
+Recipient -> Server: POST /.../nack {extend_sec: 120, lease_token}
+Server -> Storage: conditional update (id, agent, lease_token, {lease_until: base + 120s})
 ```
 
 **Reply (correlated response):**
@@ -344,7 +344,7 @@ src/
   storage/
     index.js                  # Backend selector (STORAGE_BACKEND env var)
     memory.js                 # In-process Maps for development/testing
-    mech.js                   # HTTP client for Mech Storage API (production)
+    mech.js                   # Mech Storage SDK CAS adapter (production)
 
   utils/
     crypto.js                 # Ed25519 keypair generation (tweetnacl), HKDF-SHA256,

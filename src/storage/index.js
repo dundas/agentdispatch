@@ -9,13 +9,8 @@ import { storage as memoryStorage } from './memory.js';
 // Built-in backends:
 //   memory  — in-process Map-based storage (default, good for development)
 //
-// Custom backends (overlay pattern):
-//   Place a compatible adapter at src/storage/<name>.js and set STORAGE_BACKEND=<name>.
-//   The adapter must export a `createMechStorage`-style factory or a singleton that
-//   implements the same interface as memory.js. See memory.js for the required methods.
-//
-//   Example: STORAGE_BACKEND=mech loads ./mech.js (not shipped in the public repo;
-//   injected at deploy time via the agentdispatch-deploy overlay).
+// Built-in persistent backend:
+//   mech — the supported SDK-backed adapter in ./mech.js.
 
 config();
 
@@ -25,18 +20,16 @@ let _storage;
 
 switch (backend) {
   case 'mech': {
-    // mech.js is a private adapter injected via the agentdispatch-deploy overlay.
-    // It is not included in the public repository.
     let mechMod;
     try {
       mechMod = await import('./mech.js');
     } catch {
       throw new Error(
-        'STORAGE_BACKEND=mech but src/storage/mech.js is not present. ' +
-        'Provide the Mech Storage adapter via the agentdispatch-deploy overlay.'
+        'STORAGE_BACKEND=mech but the bundled Mech Storage adapter could not be loaded.'
       );
     }
     _storage = mechMod.createMechStorage();
+    _storage.ensureConfigured();
     break;
   }
   case 'memory':

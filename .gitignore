@@ -71,8 +71,5 @@ PR-*-MERGE-READINESS-FINAL.md
 PR_DESCRIPTION.md
 MECH-PERFORMANCE-ANALYSIS.md
 
-# Proprietary storage backend
-src/storage/mech.js
-
 # Local settings
 .claude/settings.local.json

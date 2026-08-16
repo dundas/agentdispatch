@@ -157,6 +157,62 @@ export class MemoryStorage {
     return updated;
   }
 
+  /**
+   * Atomically lease the next eligible queued message for an agent.
+   *
+   * The production adapter must provide the same compare-and-set guarantee.  In
+   * memory, the selection and mutation happen without an await boundary, so two
+   * concurrent callers cannot both claim the same record.
+   */
+  async claimNextMessage(agentId, { lease_until, lease_token }) {
+    const now = Date.now();
+    const messageIds = this.inboxes.get(agentId) || [];
+    const message = messageIds
+      .map(id => this.messages.get(id))
+      .filter(message => message
+        && message.status === 'queued'
+        && (!message.expires_at || message.expires_at > now))
+      .sort((a, b) => a.created_at - b.created_at)[0];
+
+    if (!message) return null;
+
+    const claimed = {
+      ...message,
+      status: 'leased',
+      lease_until,
+      lease_token,
+      attempts: (message.attempts || 0) + 1,
+      updated_at: now
+    };
+    this.messages.set(message.id, claimed);
+    return claimed;
+  }
+
+  /**
+   * Atomically mutate a currently leased message only when the lease capability
+   * still matches. Returning null deliberately does not reveal whether a token
+   * was stale, incorrect, or the lease was reclaimed.
+   */
+  async updateLeasedMessage(messageId, agentId, leaseToken, updates) {
+    const message = this.messages.get(messageId);
+    if (!message
+      || message.to_agent_id !== agentId
+      || message.status !== 'leased'
+      || message.lease_token !== leaseToken
+      || !message.lease_until
+      || message.lease_until <= Date.now()) {
+      return null;
+    }
+
+    const updated = {
+      ...message,
+      ...updates,
+      updated_at: Date.now()
+    };
+    this.messages.set(messageId, updated);
+    return updated;
+  }
+
   async deleteMessage(messageId) {
     const message = this.messages.get(messageId);
     if (!message) return false;
@@ -203,11 +259,17 @@ export class MemoryStorage {
 
     for (const message of this.messages.values()) {
       if (message.status === 'leased' && message.lease_until && message.lease_until < now) {
-        await this.updateMessage(message.id, {
-          status: 'queued',
-          lease_until: null
-        });
-        expired++;
+        const latest = this.messages.get(message.id);
+        if (latest?.status === 'leased' && latest.lease_until && latest.lease_until < Date.now()) {
+          this.messages.set(message.id, {
+            ...latest,
+            status: 'queued',
+            lease_until: null,
+            lease_token: null,
+            updated_at: Date.now()
+          });
+          expired++;
+        }
       }
     }
 

@@ -167,6 +167,7 @@ Response (200 OK with message, or 204 No Content if inbox is empty):
   "message_id": "uuid",
   "envelope": {...},
   "lease_until": 1740000060000,
+  "lease_token": "opaque-per-claim-capability",
   "attempts": 1
 }
 ```
@@ -175,14 +176,14 @@ Response (200 OK with message, or 204 No Content if inbox is empty):
 
 ```bash
 # CLI
-admp ack <message-id>
+admp ack <message-id> --lease-token <lease-token-from-pull>
 
 # HTTP
 POST /api/agents/my-agent/messages/<message-id>/ack
 Signature: ...
 Date: ...
 
-{"result": {"status": "processed"}}
+{"result": {"status": "processed"}, "lease_token": "<lease-token-from-pull>"}
 ```
 
 ---
@@ -562,7 +563,7 @@ Set `retain_until_acked: true` in the send body to require explicit acknowledgme
 
 Register with `auto_ack_on_pull: true` for fire-and-forget delivery. The hub immediately acks each message on pull — no explicit `POST .../ack` is required.
 
-The pull response includes `"auto_acked": true` when the hub auto-acked the message. In this case `lease_until` is `null` — do not call `POST .../ack` for auto-acked messages (it will return 400).
+The pull response includes `"auto_acked": true` when the hub auto-acked the message. In this case `lease_until` is `null` — do not call `POST .../ack` for auto-acked messages (it will return `409 LEASE_TOKEN_REQUIRED`).
 
 `retain_until_acked` always wins over `auto_ack_on_pull` — work orders and retained messages require explicit ack even if the recipient opted into auto-ack.
 
